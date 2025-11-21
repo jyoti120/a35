@@ -1,0 +1,143 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import warnings
+
+warnings.filterwarnings("ignore")
+
+# Try importing yfinance
+try:
+    import yfinance as yf
+except ModuleNotFoundError:
+    raise ModuleNotFoundError("yfinance is not installed. Run: pip install yfinance")
+
+# Try importing pmdarima (optional)
+try:
+    import pmdarima as pm
+    PMDARIMA = True
+except:
+    PMDARIMA = False
+
+# Fallback ARIMA (statsmodels)
+import statsmodels.api as sm
+
+# -------------------------------------
+# Fetch Monthly Data
+# -------------------------------------
+def get_monthly_data(ticker, start, end):
+    df = yf.download(ticker, start=start, end=end, progress=False)
+    if df.empty:
+        raise ValueError("No data downloaded. Check Ticker or Internet.")
+    
+    monthly = df["Adj Close"].resample("M").last().dropna()
+    monthly.index = monthly.index.to_period("M").to_timestamp("M")
+    return monthly
+
+# -------------------------------------
+# Fit ARIMA Model
+# -------------------------------------
+def fit_arima(series):
+    if PMDARIMA:
+        model = pm.auto_arima(series, seasonal=True, m=12, suppress_warnings=True)
+        fitted = pd.Series(model.predict_in_sample(), index=series.index)
+        return model, fitted
+    else:
+        mod = sm.tsa.statespace.SARIMAX(series, order=(1,1,1),
+                                        seasonal_order=(1,1,1,12),
+                                        enforce_stationarity=False,
+                                        enforce_invertibility=False)
+        res = mod.fit(disp=False)
+        fitted = pd.Series(res.fittedvalues, index=series.index)
+        return res, fitted
+
+# -------------------------------------
+# Streamlit UI
+# -------------------------------------
+st.set_page_config(page_title="Dabur ARIMA Forecast", layout="wide")
+
+st.title("Dabur India Ltd — ARIMA Forecasting App")
+
+project = st.sidebar.selectbox("Choose Project:", [
+    "Project 1 (2010–2018 → Forecast 2019)",
+    "Project 2 (2021–2025 → Forecast 2026)"
+])
+
+ticker = st.sidebar.text_input("Ticker", "DABUR.NS")
+
+if st.sidebar.button("Run Model"):
+    try:
+        if project.startswith("Project 1"):
+            start = "2010-01-01"
+            end = "2019-01-01"
+            forecast_months = 12   # Forecast for 2019
+        else:
+            start = "2021-01-01"
+            end = "2026-01-01"
+            forecast_months = 12   # Forecast for 2026
+
+        # Fetch data
+        st.info(f"Fetching data for {ticker} ...")
+        series = get_monthly_data(ticker, start, end)
+        st.success(f"Loaded {len(series)} monthly points")
+
+        # -----------------------
+        # Graph 1 — Price chart
+        # -----------------------
+        st.subheader("Graph 1 — Monthly Price Change")
+        fig1, ax1 = plt.subplots(figsize=(10,5))
+        ax1.plot(series, label="Adj Close", color="blue")
+        ax1.set_title("Monthly Price")
+        ax1.set_xlabel("Date")
+        ax1.set_ylabel("Price (₹)")
+        ax1.legend()
+        st.pyplot(fig1)
+
+        # Fit ARIMA
+        st.info("Fitting ARIMA model…")
+        model, fitted = fit_arima(series)
+        st.success("Model fitted successfully.")
+
+        # Forecast
+        last_date = series.index.max()
+        future_index = pd.date_range(
+            last_date + pd.offsets.MonthEnd(1),
+            periods=forecast_months,
+            freq="M"
+        )
+
+        if PMDARIMA:
+            forecast = pd.Series(model.predict(forecast_months), index=future_index)
+        else:
+            pred = model.get_forecast(steps=forecast_months)
+            forecast = pd.Series(pred.predicted_mean, index=future_index)
+
+        # -----------------------
+        # Graph 2 — Overlay chart
+        # -----------------------
+        st.subheader("Graph 2 — Actual vs Fitted + Forecast")
+        fig2, ax2 = plt.subplots(figsize=(10,5))
+        ax2.plot(series, label="Actual", color="blue")
+        ax2.plot(fitted, label="Fitted", linestyle="--", color="orange")
+        ax2.plot(forecast, label="Forecast", linestyle="--", marker="o", color="green")
+        ax2.set_title("Actual, Fitted & Forecasted Price")
+        ax2.set_xlabel("Date")
+        ax2.set_ylabel("Price (₹)")
+        ax2.legend()
+        st.pyplot(fig2)
+
+        # -----------------------
+        # Graph 3 — Forecast only
+        # -----------------------
+        st.subheader("Graph 3 — Forecast Only")
+        fig3, ax3 = plt.subplots(figsize=(10,5))
+        ax3.plot(forecast, marker="o", color="purple")
+        ax3.set_title("Forecasted Price")
+        ax3.set_xlabel("Date")
+        ax3.set_ylabel("Price (₹)")
+        st.pyplot(fig3)
+
+        st.success("All graphs generated successfully!")
+
+    except Exception as e:
+        st.error(f"ERROR: {e}")
